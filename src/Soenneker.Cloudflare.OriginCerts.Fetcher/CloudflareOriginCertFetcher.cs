@@ -9,7 +9,9 @@ using Soenneker.Cloudflare.OriginCerts.Fetcher.Abstract;
 using Soenneker.Extensions.String;
 using Soenneker.Extensions.Task;
 using Soenneker.Extensions.ValueTask;
-using Soenneker.Hashing.Sha256;
+using System.Security.Cryptography;
+using System;
+using System.Buffers;
 using Soenneker.Utils.HttpClientCache.Abstract;
 
 namespace Soenneker.Cloudflare.OriginCerts.Fetcher;
@@ -17,7 +19,6 @@ namespace Soenneker.Cloudflare.OriginCerts.Fetcher;
 /// <inheritdoc cref="ICloudflareOriginCertFetcher" />
 public sealed class CloudflareOriginCertFetcher : ICloudflareOriginCertFetcher
 {
-    private static readonly Sha256HashingUtil _sha256 = new();
 
     private const string PemUrl = "https://developers.cloudflare.com/ssl/static/authenticated_origin_pull_ca.pem";
     private readonly IHttpClientCache _httpClientCache;
@@ -56,13 +57,27 @@ public sealed class CloudflareOriginCertFetcher : ICloudflareOriginCertFetcher
 
         foreach (Match match in regex.Matches(pem))
         {
-            // Base64 payload inside PEM is line-wrapped; decode helpers often do NOT accept embedded whitespace.
-            string base64 = match.Groups[1]
-                                 .Value.RemoveWhiteSpace();
-            byte[] raw = base64.ToBytesFromBase64();
-
-            using X509Certificate2 cert = X509CertificateLoader.LoadCertificate(raw);
-            results.Add(System.Convert.ToHexString(_sha256.Hash(cert.RawData)));
+            ReadOnlySpan<char> payload = match.Groups[1].ValueSpan;
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(payload.Length);
+            try
+            {
+                if (Convert.TryFromBase64Chars(payload, buffer, out int written))
+                {
+                    using X509Certificate2 cert = X509CertificateLoader.LoadCertificate(buffer.AsSpan(0, written));
+                    results.Add(cert.GetCertHashString(HashAlgorithmName.SHA256));
+                }
+                else
+                {
+                    // Preserve support for non-ASCII whitespace accepted by the original decoder.
+                    byte[] raw = payload.ToString().RemoveWhiteSpace().ToBytesFromBase64();
+                    using X509Certificate2 cert = X509CertificateLoader.LoadCertificate(raw);
+                    results.Add(cert.GetCertHashString(HashAlgorithmName.SHA256));
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
         }
 
         if (results.Count == 0)
