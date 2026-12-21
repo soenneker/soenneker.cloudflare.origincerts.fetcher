@@ -52,12 +52,15 @@ public sealed class CloudflareOriginCertFetcher : ICloudflareOriginCertFetcher
     /// </summary>
     public static List<string> ParsePemThumbprints(string pem)
     {
+        ArgumentNullException.ThrowIfNull(pem, "input");
+        const string begin = "-----BEGIN CERTIFICATE-----";
+        const string end = "-----END CERTIFICATE-----";
         var results = new List<string>();
         Regex regex = CertRegex.PemCertRegex();
 
-        foreach (Match match in regex.Matches(pem))
+        foreach (ValueMatch match in regex.EnumerateMatches(pem))
         {
-            ReadOnlySpan<char> payload = match.Groups[1].ValueSpan;
+            ReadOnlySpan<char> payload = pem.AsSpan(match.Index + begin.Length, match.Length - begin.Length - end.Length);
             byte[] buffer = ArrayPool<byte>.Shared.Rent(payload.Length);
             try
             {
